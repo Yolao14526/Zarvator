@@ -45,21 +45,44 @@ let dbp;const idb=(mode,fn)=>(dbp||=new Promise((ok,no)=>{const r=indexedDB.open
 const dbGet=k=>idb('readonly',s=>s.get(k)),dbSet=(k,v)=>idb('readwrite',s=>s.put(v,k)),dbDel=k=>idb('readwrite',s=>s.delete(k));
 const urls={};
 const hash=async(p,salt)=>Array.from(new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:new TextEncoder().encode(salt),iterations:200000},await crypto.subtle.importKey('raw',new TextEncoder().encode(p),'PBKDF2',false,['deriveBits']),256))).join();
-async function api(u,method='GET',b,raw){
- const m=await dbGet('meta')||{tomes:[],chapters:[],characters:[],readers:[],n:0},adm=m.admin?.v===2?m.admin:{user:'Yolao',salt:'db1fe62ac1e99a28ff2863106c11aeae',hash:'63,211,59,3,139,249,239,251,88,146,235,113,42,175,233,146,207,17,206,152,50,115,250,2,89,91,63,60,58,61,198,116',v:2},save=()=>dbSet('meta',m),[a,id,act]=u.split('?')[0].split('/'),i=+id;
+let remP;const remote=()=>remP||=location.protocol.startsWith('http')?fetch('data.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null):Promise.resolve(null);
+const cfg=()=>{try{return JSON.parse(localStorage.zgh)}catch{return null}};
+function toast(t){let d=document.getElementById('toast');if(!d){d=document.createElement('div');d.id='toast';d.setAttribute('role','status');d.style.cssText='position:fixed;bottom:1rem;left:1rem;right:1rem;padding:1rem;border:1px solid #1fa8ff;border-radius:12px;background:#120c24;z-index:9;text-align:center';document.body.append(d)}d.textContent=t;d.hidden=false;clearTimeout(d.t);if(!t.includes('…'))d.t=setTimeout(()=>d.hidden=true,9000)}
+async function gh(path,method='GET',body){const c=cfg(),r=await fetch(`https://api.github.com/repos/${c.repo}${path}`,{method,cache:'no-store',headers:{Authorization:'Bearer '+c.token,Accept:'application/vnd.github+json'},body:body&&JSON.stringify(body)});if(r.status===404&&method==='GET'&&path)return null;if(!r.ok)throw Error(r.status===401?'token refusé':r.status===403||r.status===404?'dépôt introuvable ou droit « Contents » manquant':'erreur GitHub '+r.status);return r.json()}
+const sha=async p=>(await gh('/contents/'+p))?.sha;
+const b64=b=>new Promise(ok=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.readAsDataURL(b)});
+const put=async(p,blob)=>gh('/contents/'+p,'PUT',{message:'Zervator : '+p,content:await b64(blob),sha:await sha(p)});
+async function publish(){const m=await dbGet('meta');let sent=await dbGet('sent')||[];if(!m||!m.tomes.length&&!m.characters.length&&!sent.length)return;
+ if(!cfg())return toast('Enregistré sur ce PC. Pour publier, ouvrez « Connexion GitHub ».');
+ toast('Publication en cours… ne fermez pas la page.');
+ const tomes=[],keep=[];
+ for(const t of m.tomes.filter(t=>t.published)){const {url,chapters,total,...o}=t;
+  for(const [k,f,ext] of [['pdf','pf','pdf'],['cover','cf','img']]){if(!t[k])continue;const blob=await dbGet(t.id+'.'+k);
+   if(!o[f]){o[f]=t[f]=`livres/${t.id}-${Date.now()}.${ext==='pdf'?'pdf':(blob.type.split('/')[1]||'jpg')}`;await dbSet('meta',m)}
+   keep.push(o[f]);if(!sent.includes(o[f])&&blob){if(blob.size>1e8)throw Error(`« ${t.title} » dépasse 100 Mo, la limite de GitHub`);await put(o[f],blob);sent.push(o[f]);await dbSet('sent',sent)}}
+  tomes.push(o)}
+ const ids=tomes.map(t=>t.id);
+ await put('data.json',new Blob([JSON.stringify({tomes,chapters:m.chapters.filter(c=>ids.includes(c.tome)),characters:m.characters,readers:[],n:m.n})]));
+ for(const p of sent.filter(p=>!keep.includes(p))){const s=await sha(p);if(s)await gh('/contents/'+p,'DELETE',{message:'Retrait '+p,sha:s});sent=sent.filter(x=>x!==p);await dbSet('sent',sent)}
+ toast('Enregistré et publié sur le site. Visible par tous dans une à deux minutes.')}
+let timer,chain=Promise.resolve();
+const later=()=>{clearTimeout(timer);timer=setTimeout(()=>chain=chain.then(publish).catch(x=>toast('Enregistré sur ce PC, mais non publié : '+x.message)),1500)};
+async function api(u,method,b,raw){const r=await local(u,method,b,raw);if(method&&method!=='GET'&&!/^(read|login|logout|password)/.test(u))later();return r}
+async function local(u,method='GET',b,raw){
+ const own=await dbGet('meta'),rem=await remote(),pub=!!rem&&sessionStorage.zvs!=='1';const m=(pub?rem:own||rem)||{tomes:[],chapters:[],characters:[],readers:[],n:0},adm=m.admin?.v===2?m.admin:{user:'Yolao',salt:'db1fe62ac1e99a28ff2863106c11aeae',hash:'63,211,59,3,139,249,239,251,88,146,235,113,42,175,233,146,207,17,206,152,50,115,250,2,89,91,63,60,58,61,198,116',v:2},save=()=>dbSet('meta',m),[a,id,act]=u.split('?')[0].split('/'),i=+id;
  const logged=()=>sessionStorage.zvs==='1';
- const view=async t=>{const l=m.chapters.filter(c=>c.tome===t.id);if(t.cover&&!urls[t.id]){const f=await dbGet(t.id+'.cover');if(f)urls[t.id]=URL.createObjectURL(f)}return {...t,url:urls[t.id],chapters:l.length,total:t.pdf?t.pages:l.reduce((s,c)=>s+Math.ceil(c.content.length/1600),0)}};
+ const view=async t=>{const l=m.chapters.filter(c=>c.tome===t.id);if(t.cover&&!urls[t.id]){const f=await dbGet(t.id+'.cover');if(f)urls[t.id]=URL.createObjectURL(f)}return {...t,url:(!pub&&urls[t.id])||t.cf,chapters:l.length,total:t.pdf?t.pages:l.reduce((s,c)=>s+Math.ceil(c.content.length/1600),0)}};
  const views=l=>Promise.all([...l].sort((x,y)=>x.num-y.num).map(view));
  if(a==='home')return {tomes:await views(m.tomes.filter(t=>t.published)),characters:m.characters};
  if(a==='me')return {admin:logged()};
  if(a==='tomes'&&method==='GET'){const t=m.tomes.find(t=>t.id===i);if(!t||!t.published&&!logged())throw Error('Tome introuvable');return {...await view(t),list:m.chapters.filter(c=>c.tome===i)}}
- if(a==='read'){const t=m.tomes.find(t=>t.id===i);if(t){t.reads++;if(!m.readers.includes(b.reader))m.readers.push(b.reader);await save()}return {}}
+ if(a==='read'){if(pub)return {};const t=m.tomes.find(t=>t.id===i);if(t){t.reads++;if(!m.readers.includes(b.reader))m.readers.push(b.reader);await save()}return {}}
  if(a==='login'){if(b.user!==adm.user||await hash(b.password,adm.salt)!==adm.hash)throw Error('Identifiant ou mot de passe incorrect');sessionStorage.zvs='1';return {}}
  if(!logged())throw Error('Connexion requise');
  if(a==='logout'){sessionStorage.removeItem('zvs');return {}}
  if(a==='admin')return {tomes:await views(m.tomes),characters:m.characters,readers:m.readers.length};
  if(a==='password'){if(await hash(b.old,adm.salt)!==adm.hash||b.new.length<8)throw Error('Ancien mot de passe faux, ou nouveau trop court');m.admin={...adm,hash:await hash(b.new,adm.salt)}}
- else if(method==='PUT'){const t=m.tomes.find(t=>t.id===i);await dbSet(i+'.'+act,raw);if(act==='pdf'){t.pdf=1;t.pages=+u.split('pages=')[1]}else{t.cover=1;delete urls[i]}}
+ else if(method==='PUT'){const t=m.tomes.find(t=>t.id===i);await dbSet(i+'.'+act,raw);if(act==='pdf'){delete t.pf;t.pdf=1;t.pages=+u.split('pages=')[1]}else{delete t.cf;t.cover=1;delete urls[i]}}
  else if(method==='DELETE'){m[a]=m[a].filter(x=>x.id!==i);if(a==='tomes'){m.chapters=m.chapters.filter(c=>c.tome!==i);await dbDel(i+'.pdf');await dbDel(i+'.cover')}}
  else if(a==='chapters'&&act){const c=m.chapters.find(c=>c.id===i),l=m.chapters.filter(x=>x.tome===c.tome),o=l[l.indexOf(c)+(act==='up'?-1:1)];if(o){const x=m.chapters.indexOf(c),y=m.chapters.indexOf(o);[m.chapters[x],m.chapters[y]]=[o,c]}}
  else{const v={...b,num:+b.num||0,page:+b.page||1},old=m[a].find(x=>x.id===b.id);
@@ -82,9 +105,10 @@ async function home(){const d=await api('home'),first=d.tomes.find(t=>t.total);
 async function biblio(f='all'){const {tomes}=await api('home'),F={all:['Tous les tomes',a=>a],new:['Dernières sorties',latest],prep:['En préparation',a=>a.filter(t=>t.status==='prep')],fini:['Terminés',a=>a.filter(t=>t.status==='fini')]};
  app.innerHTML=`<h1>Bibliothèque</h1><div class="row">${Object.keys(F).map(k=>`<button data-k="${k}" class="${k===f?'main':''}">${F[k][0]}</button>`).join('')}</div>${grid(F[f][1](tomes))}`;
  app.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>biblio(b.dataset.k))}
+const pdfSource=async t=>{const f=(sessionStorage.zvs==='1'||!t.pf)&&await dbGet(t.id+'.pdf');return f?{data:await f.arrayBuffer()}:{url:t.pf}};
 let onKey;
 async function read(id){const t=await api('tomes/'+id),key='zv'+id;let pages=[],starts=[],pdf,size=18,p=0,turn=0,reader;
- if(t.pdf){pdf=await openPdf({data:await (await dbGet(id+'.pdf')).arrayBuffer()});pages=Array(pdf.numPages);starts=t.list.map(c=>[c.title,c.page-1])}
+ if(t.pdf){pdf=await openPdf(await pdfSource(t));pages=Array(pdf.numPages);starts=t.list.map(c=>[c.title,c.page-1])}
  else for(const c of t.list){starts.push([c.title,pages.length]);pages.push(...c.content.match(/[\s\S]{1,1600}(?=\s|$)|[\s\S]{1,1600}/g)||[''])}
  try{p=+localStorage[key]||0;reader=localStorage.zvr||=Math.random().toString(36).slice(2)}catch{}
  api('read/'+id,'POST',{reader});
@@ -114,12 +138,13 @@ let sel;
 async function admin(){if(!(await api('me')).admin){app.innerHTML='<p>Accès réservé.</p><button id="in">Se connecter</button>';$('#in').onclick=login;return}
  const d=await api('admin'),cur=d.tomes.find(t=>t.id===sel)||d.tomes[0],list=cur?(await api('tomes/'+cur.id)).list:[];
  const sum=k=>d.tomes.reduce((a,t)=>a+t[k],0),b=(a,i,l)=>`<button data-a="${a}" data-i="${i??''}">${l}</button>`;
- app.innerHTML=`<h1>Tableau de bord</h1><p>${d.tomes.length} tome(s), ${sum('chapters')} chapitre(s), ${d.readers} lecteur(s), ${sum('reads')} lecture(s)</p><p>Derniers ajouts : ${latest(d.tomes).map(t=>e(t.title)).join(', ')||'aucun'}</p>${b('out','','Déconnexion')} ${b('pw','','Changer le mot de passe')}
+ app.innerHTML=`<h1>Tableau de bord</h1><p>${d.tomes.length} tome(s), ${sum('chapters')} chapitre(s), ${d.readers} lecteur(s), ${sum('reads')} lecture(s)</p><p>Derniers ajouts : ${latest(d.tomes).map(t=>e(t.title)).join(', ')||'aucun'}</p>${b('out','','Déconnexion')} ${b('pw','','Changer le mot de passe')} ${b('gh','','Connexion GitHub')}
  <h2>Gestion des tomes</h2>${b('new','','Ajouter un tome')}${d.tomes.map(t=>`<div class="box row"><b>Tome ${t.num} : ${e(t.title)}</b>${t.published?'publié':'brouillon'}, ${t.reads} lecture(s) ${b('edit',t.id,'Modifier')}${b('pub',t.id,t.published?'Dépublier':'Publier')}${b('ch',t.id,'Chapitres')}${b('del',t.id,'Supprimer')}</div>`).join('')}
  <h2>Gestion des chapitres</h2>${cur?`<p>${e(cur.title)}</p>${b('cnew','','Ajouter un chapitre')}${list.map(c=>`<div class="box row">${e(c.title)} ${b('up',c.id,'Monter')}${b('down',c.id,'Descendre')}${b('cedit',c.id,'Modifier')}${b('cdel',c.id,'Supprimer')}</div>`).join('')}`:'<p>Ajoutez d’abord un tome.</p>'}
  <h2>Personnages</h2>${b('pnew','','Ajouter un personnage')}${d.characters.map(c=>`<div class="box row">${e(c.name)} ${b('pdel',c.id,'Supprimer')}</div>`).join('')}`;
  app.querySelectorAll('[data-a]').forEach(btn=>btn.onclick=async()=>{const a=btn.dataset.a,i=+btn.dataset.i,t=d.tomes.find(x=>x.id===i),c=list.find(x=>x.id===i);
   if(a==='out'){await api('logout','POST');location.hash='#/'}
+  if(a==='gh')form(field('Dépôt (pseudo/nom-du-depot)','repo',cfg()?.repo)+field('Token GitHub','token',cfg()?.token,'password'),'Enregistrer',async f=>{const old=localStorage.zgh;localStorage.zgh=JSON.stringify({repo:f.repo.value.trim().replace(/^https:\/\/github\.com\/|\/$/g,''),token:f.token.value.trim()});try{await gh('')}catch(x){old?localStorage.zgh=old:localStorage.removeItem('zgh');throw x}later()});
   if(a==='new')editTome();if(a==='edit')editTome(t);if(a==='del')del('tomes/'+i);
   if(a==='pub'){await api('tomes','POST',{...t,published:!t.published});route()}
   if(a==='ch'){sel=i;route()}
